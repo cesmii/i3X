@@ -18,6 +18,16 @@
 //     noclearall    - ignore lastSequenceNumber=-1 instead of clearing the queue
 //     nosinglestream - leave an existing SSE stream open when a new one is opened
 //     noscope       - accept subscription requests without clientId and skip ownership checks
+//     readonlyfirst - make pump-station (the first object in GET /objects) reject writes with
+//                     a per-item 403 Forbidden; all other objects remain writable.
+//                     Used by the regression test for issue #370.
+//     addextralast  - append pump-102…pump-105 (all pump-type) to push pump-105 outside
+//                     the 10-object sample; used together with readonlyfirst to test the
+//                     out-of-sample writable-id pre-fetch path.
+//     prefetchfail  - POST /objects/value returns a top-level 500 when pump-105 is in
+//                     the request.  Requires addextralast so pump-105 is outside the
+//                     QRY-01 sample and needs a pre-fetch.  Tests the error-surfacing
+//                     path in ensureWritableCandidates().
 //   MOCK_LOCALE=de             answer every error's responseDetail.title/detail in German.
 //                              Still compliant: those are human-readable text, which the
 //                              spec does not fix; status codes and enum tokens stay as-is.
@@ -177,6 +187,30 @@ for (const [id, vqt] of VALUES) {
     id,
     [3, 2, 1].map((h) => ({ value: vqt.value, quality: vqt.quality, timestamp: isoAgo(h * 3600 * 1000) }))
   );
+}
+
+// MOCK_BREAK=addextralast: append pump-102…pump-105 (all pump-type, parentId null) so that
+// sampleObjects(ctx,10) picks only pump-102/103/104 as fill entries — pump-105 is the 11th
+// object and falls outside the 10-object sample, exercising the out-of-sample pre-fetch path.
+if (BREAK.has('addextralast')) {
+  for (const n of [2, 3, 4, 5]) {
+    const id = `pump-10${n}`;
+    const obj = {
+      elementId: id,
+      displayName: `Pump 10${n}`,
+      typeElementId: 'pump-type',
+      parentId: null,
+      isComposition: false,
+      isExtended: false,
+      description: `Extra pump for out-of-sample write-target regression test.`,
+      relationships: {}
+    };
+    OBJECTS.push(obj);
+    objectsById.set(id, obj);
+    const vqt = { value: { status: 'running', flowRate: 10.0 + n, outletTemp: 40.0 }, quality: 'Good', timestamp: nowIso() };
+    VALUES.set(id, vqt);
+    HISTORY.set(id, [3, 2, 1].map((h) => ({ ...vqt, timestamp: isoAgo(h * 3600 * 1000) })));
+  }
 }
 
 // subscriptions
@@ -424,6 +458,12 @@ const routes = {
   'POST /objects/value': async (req, res) => {
     const body = await readJson(req);
     if (!body || !Array.isArray(body.elementIds)) return sendError(req, res, 400, 'Bad Request', 'elementIds array is required');
+    // MOCK_BREAK=prefetchfail: simulate a server error on the pre-fetch request.
+    // pump-105 only appears in requests from ensureWritableCandidates() (addextralast
+    // places it outside the QRY-01 sample), so this never affects QRY-01 itself.
+    if (BREAK.has('prefetchfail') && body.elementIds.includes('pump-105')) {
+      return sendError(req, res, 500, 'Internal Server Error', 'Simulated value-fetch failure (prefetchfail)');
+    }
     const maxDepth = body.maxDepth === undefined ? 1 : body.maxDepth;
     send(req, res, 200, bulk(body.elementIds.map((id) => {
       const o = objectsById.get(id);
@@ -450,6 +490,10 @@ const routes = {
     send(req, res, 200, bulk(body.updates.map((u) => {
       const o = objectsById.get(u.elementId);
       if (!o) return { success: false, elementId: u.elementId, responseDetail: { title: 'Not Found', status: 404, detail: `Element not found: ${u.elementId}` } };
+      // MOCK_BREAK=readonlyfirst: pump-station is RBAC-protected; all other objects are writable.
+      if (BREAK.has('readonlyfirst') && u.elementId === 'pump-station') {
+        return { success: false, elementId: u.elementId, responseDetail: { title: 'Forbidden', status: 403, detail: 'Tag is read-only: pump-station' } };
+      }
       if (!u.value || !('value' in u.value)) {
         return { success: false, elementId: u.elementId, responseDetail: { title: 'Bad Request', status: 400, detail: 'updates[].value.value is required' } };
       }
@@ -491,6 +535,10 @@ const routes = {
     send(req, res, 200, bulk(body.updates.map((u) => {
       const o = objectsById.get(u.elementId);
       if (!o) return { success: false, elementId: u.elementId, responseDetail: { title: 'Not Found', status: 404, detail: `Element not found: ${u.elementId}` } };
+      // MOCK_BREAK=readonlyfirst: pump-station is also read-only for historical writes.
+      if (BREAK.has('readonlyfirst') && u.elementId === 'pump-station') {
+        return { success: false, elementId: u.elementId, responseDetail: { title: 'Forbidden', status: 403, detail: 'Tag is read-only: pump-station' } };
+      }
       const v = u.value || {};
       if (!('value' in v) || !v.timestamp) {
         return { success: false, elementId: u.elementId, responseDetail: { title: 'Bad Request', status: 400, detail: 'value and timestamp are required for historical writes' } };
