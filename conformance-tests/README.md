@@ -43,7 +43,9 @@ Advisory **SHOULD**-level findings (e.g. plain-HTTP endpoints, runs with TLS cer
 
 Open the test suite site, enter your server's full versioned endpoint (including the `/v1` prefix the spec requires, e.g. `https://your-server.example.com/i3x/v1`), choose your authentication (none / Bearer token / Basic / custom header), and click **Run conformance tests**. Progress streams live, test by test, and finishes with a verdict banner, per-failure spec links, and a downloadable JSON report.
 
-> **Note on write tests:** if your server declares `update` capabilities, the suite verifies them by writing each sampled object's **current value back to itself** (non-destructive). Untick the write checkbox to skip writes entirely; update features are then reported as unverified.
+> **Note on write tests:** if your server declares `update` capabilities, the suite verifies them by writing each sampled object's **current value back to itself**. Even writing an unchanged value can trigger side effects on industrial equipment (PLC setpoints, historian entries, alarm resets) — **only run write tests on systems you are authorized to write to.** Untick the write checkbox (or pass `--no-writes` on the CLI) to skip writes entirely; update features are then reported as unverified.
+>
+> If your server uses RBAC and the first readable object is not writable, write tests will fail even though the server supports writes for other objects. Use the **Writable element ID** field in the web UI (or `--writable-id` on the CLI) to target a tag known to be writable. If the specified ID does not exist on the server, write tests are skipped and reported as unverified (not a failure).
 
 ## Running inside your own network (private endpoints)
 
@@ -69,6 +71,10 @@ i3x-test run <endpoint> [options]
   --basic <user:pass>        HTTP Basic authentication
   --header "<Name: value>"   Custom header (e.g. API keys); repeatable
   --no-writes                Skip write tests even if update capabilities are declared
+  --writable-id <elementId>  Restrict write tests to this elementId (repeatable). Use when RBAC
+                             makes the first readable object read-only. Providing an ID that does
+                             not exist skips write tests as unverified (verdict unaffected).
+                             Only run write tests on systems you are authorized to write to.
   --timeout <ms>             Timeout for all requests and stream operations (default 15000;
                              typical presets: 5000 🤩 / 15000 😃 / 30000 🙂 / 45000 😕)
   --insecure                 Accept self-signed TLS certificates (development only;
@@ -136,9 +142,10 @@ Normative sources: the [Implementation Guide](../spec/IMPLEMENTATION_GUIDE.md) a
 ## Development
 
 ```bash
-npm test     # self-test: runs the suite against the mock in 7 configurations
-             # (compliant, updates-omitted, primitive types, broken, broken
-             # subscriptions, auth ok, auth wrong) and asserts each verdict
+npm test     # self-test: runs the suite against the mock in 14 configurations
+             # (compliant, German error messages, updates-omitted, primitive types,
+             # broken server, broken subscriptions, auth ok, auth wrong, and six
+             # writable-id RBAC scenarios) and asserts each verdict
 ```
 
 Layout:

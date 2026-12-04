@@ -7,16 +7,114 @@ const BOGUS_ID = 'i3x-test-suite-nonexistent-element-7f3a9c';
 
 // Update methods are OPTIONAL (MAY). Tests run only when the server declares
 // the capability in /info; a declared-but-broken implementation fails.
-// Write tests are non-destructive: they echo the object's current value back.
+//
+// Write tests are non-destructive by design: they echo each object's current
+// value back to itself.  However, writing an unchanged value can still trigger
+// side effects on industrial equipment (e.g. PLC setpoints, historian entries,
+// alarm resets).  NEVER run write tests against production systems without
+// explicit authorization.  Use --no-writes to skip all update verification.
+//
+// writable-id configuration: when config.writableElementIds is set the suite
+// restricts write-target selection to those IDs.  Provide this when RBAC on
+// the target server makes the first readable object read-only (issue #370).
 
+/**
+ * If config.writableElementIds is set, pre-fetch VQTs for any configured IDs
+ * not yet in ctx.currentValues — covering the case where the specified ID fell
+ * outside the initial 10-object sample in QRY-01.
+ *
+ * Results are stored back into ctx.currentValues so subsequent tests (UPD-03,
+ * UPD-04) benefit without issuing duplicate requests.
+ *
+ * Failure handling (never silently swallowed):
+ *   - Transport-level failure (non-2xx, network error): stored in ctx.writablePrefetchError.
+ *   - Per-item failure (success: false, e.g. 404): IDs stored in ctx.writablePrefetchNotFound.
+ * noWritableTarget() uses these fields to give specific diagnostics.
+ *
+ * ctx.writablePrefetchAttempted guards against duplicate requests on subsequent
+ * calls from UPD-03 / UPD-04 when the missing IDs were not found on the server.
+ */
+async function ensureWritableCandidates(ctx) {
+  const ids = ctx.config.writableElementIds;
+  if (!ids || !ids.length || !ctx.currentValues || !ctx.client) return;
+  const missing = ids.filter((id) => !ctx.currentValues.has(id));
+  if (!missing.length) return;
+  if (ctx.writablePrefetchAttempted) return;
+  ctx.writablePrefetchAttempted = true;
+  const res = await ctx.client.request('POST', '/objects/value', { body: { elementIds: missing } });
+  if (!okJson(res)) {
+    ctx.writablePrefetchError = httpProblem(res, 'POST /objects/value (pre-fetch of configured writable IDs)');
+    return;
+  }
+  const notFound = [];
+  for (const item of (res.json.results || [])) {
+    if (item.success && item.result) {
+      ctx.currentValues.set(item.elementId, item.result);
+    } else if (!item.success) {
+      notFound.push(item.elementId);
+    }
+  }
+  if (notFound.length) ctx.writablePrefetchNotFound = notFound;
+}
+
+/**
+ * Select a write target.
+ *
+ * When config.writableElementIds is set, candidates are restricted to those
+ * IDs (tried in the order given).  When not set, the first Good/non-null entry
+ * from ctx.currentValues is used — the existing default behaviour.
+ *
+ * Without a writableElementIds hint the suite picks the first readable object
+ * regardless of RBAC; if that object is not writable the tests fail even though
+ * the server supports writes for other objects.  Supply --writable-id to target
+ * a tag known to be writable.
+ */
 function findWritable(ctx) {
   if (!ctx.currentValues) return null;
+  const ids = ctx.config.writableElementIds;
+  if (ids && ids.length) {
+    for (const id of ids) {
+      const vqt = ctx.currentValues.get(id);
+      if (vqt && vqt.quality === 'Good' && vqt.value !== null && vqt.value !== undefined) {
+        return { elementId: id, vqt };
+      }
+    }
+    return null;
+  }
   for (const [id, vqt] of ctx.currentValues) {
     if (vqt.quality === 'Good' && vqt.value !== null && vqt.value !== undefined) {
       return { elementId: id, vqt };
     }
   }
   return null;
+}
+
+/** Build the skip message when no suitable write target is available. */
+function noWritableTarget(ctx) {
+  const ids = ctx.config.writableElementIds;
+  if (ids && ids.length) {
+    if (ctx.writablePrefetchError) {
+      return (
+        `Pre-fetch of configured --writable-id value(s) failed — ${ctx.writablePrefetchError}. ` +
+        `Check server connectivity and authentication.`
+      );
+    }
+    if (ctx.writablePrefetchNotFound && ctx.writablePrefetchNotFound.length) {
+      const listed = ctx.writablePrefetchNotFound.map((id) => `"${id}"`).join(', ');
+      const n = ctx.writablePrefetchNotFound.length;
+      return (
+        `Configured --writable-id ${n === 1 ? 'ID' : 'IDs'} ${listed} ` +
+        `${n === 1 ? 'was' : 'were'} not found on the server (server returned success: false). ` +
+        `Verify the elementId(s).`
+      );
+    }
+    return (
+      `None of the configured --writable-id value(s) (${ids.map((id) => `"${id}"`).join(', ')}) ` +
+      `has a readable Good value on this server. Verify the elementId(s), authentication, and ` +
+      `that the object exists in the server's address space.`
+    );
+  }
+  return 'No object with a Good, non-null current value to safely write back';
 }
 
 module.exports = [
@@ -28,8 +126,9 @@ module.exports = [
     ref: 'updateMethods',
     async run(ctx) {
       if (!ctx.config.includeWrites) return skip('Write tests disabled by user', 'disabled');
+      await ensureWritableCandidates(ctx);
       const target = findWritable(ctx);
-      if (!target) return skip('No object with a Good, non-null current value to safely write back', 'untestable');
+      if (!target) return skip(noWritableTarget(ctx), 'untestable');
       const body = {
         updates: [{ elementId: target.elementId, value: { value: target.vqt.value, quality: 'Good' } }]
       };
@@ -78,8 +177,9 @@ module.exports = [
     ref: 'bulkResponse',
     async run(ctx) {
       if (!ctx.config.includeWrites) return skip('Write tests disabled by user', 'disabled');
+      await ensureWritableCandidates(ctx);
       const target = findWritable(ctx);
-      if (!target) return skip('No safely writable object available', 'untestable');
+      if (!target) return skip(noWritableTarget(ctx), 'untestable');
       const body = {
         updates: [
           { elementId: target.elementId, value: { value: target.vqt.value } },
@@ -105,8 +205,9 @@ module.exports = [
     ref: 'updateMethods',
     async run(ctx) {
       if (!ctx.config.includeWrites) return skip('Write tests disabled by user', 'disabled');
+      await ensureWritableCandidates(ctx);
       const target = findWritable(ctx);
-      if (!target) return skip('No safely writable object available', 'untestable');
+      if (!target) return skip(noWritableTarget(ctx), 'untestable');
       // Re-write the current VQT at its own timestamp — replaces a record with itself.
       const ts = V.isUtcTimestamp(target.vqt.timestamp) ? target.vqt.timestamp : new Date().toISOString().replace(/\.\d+Z$/, 'Z');
       const body = {
