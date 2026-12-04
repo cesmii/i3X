@@ -19,6 +19,11 @@ Run options:
   --basic <user:pass>        HTTP Basic authentication
   --header "<Name: value>"   Custom header (repeatable; first use wins for auth)
   --no-writes                Skip write tests even if the server declares update capabilities
+  --writable-id <elementId>  Restrict write tests to this elementId (repeatable). Use when RBAC
+                             on the server makes the first readable object read-only. Even writing
+                             an unchanged value can trigger side effects on industrial equipment
+                             (PLC setpoints, historian entries). Only run write tests on systems
+                             you are authorized to write to.
   --timeout <ms>             Timeout for all requests and stream operations (default 15000;
                              typical presets: 15000 = fast, 30000 = normal, 45000 = slow)
   --insecure                 Accept self-signed TLS certificates (development only;
@@ -52,7 +57,7 @@ const SYMBOL = {
 
 function parseRunArgs(argv) {
   const config = { auth: { type: 'none' }, headers: {}, includeWrites: true };
-  const out = { config, jsonPath: null, quiet: false };
+  const out = { config, jsonPath: null, quiet: false, argErrors: [] };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -65,7 +70,18 @@ function parseRunArgs(argv) {
       const idx = raw.indexOf(':');
       if (idx > 0) config.headers[raw.slice(0, idx).trim()] = raw.slice(idx + 1).trim();
     } else if (a === '--no-writes') config.includeWrites = false;
-    else if (a === '--timeout') config.timeoutMs = parseInt(argv[++i], 10) || 15000;
+    else if (a === '--writable-id') {
+      const raw = String(argv[++i] || '');
+      const id = raw.trim();
+      if (!id) {
+        out.argErrors.push(`--writable-id requires a non-empty elementId (got ${JSON.stringify(raw)})`);
+      } else if (id.length > 256) {
+        out.argErrors.push(`--writable-id value is too long (${id.length} chars, max 256): "${id.slice(0, 40)}…"`);
+      } else {
+        if (!config.writableElementIds) config.writableElementIds = [];
+        if (!config.writableElementIds.includes(id)) config.writableElementIds.push(id);
+      }
+    } else if (a === '--timeout') config.timeoutMs = parseInt(argv[++i], 10) || 15000;
     else if (a === '--insecure') config.insecure = true;
     else if (a === '--json') out.jsonPath = argv[++i];
     else if (a === '--quiet') out.quiet = true;
@@ -84,10 +100,15 @@ function verdictColor(verdict) {
 }
 
 async function cmdRun(argv) {
-  const { config, jsonPath, quiet, help } = parseRunArgs(argv);
+  const { config, jsonPath, quiet, help, argErrors } = parseRunArgs(argv);
   if (help || !config.endpoint) {
     process.stdout.write(USAGE);
     process.exit(config.endpoint ? 0 : 1);
+  }
+  if (argErrors && argErrors.length) {
+    for (const e of argErrors) console.error(red(`\nError: ${e}`));
+    console.error('');
+    process.exit(1);
   }
 
   console.log(bold(`\n${SUITE_NAME}`));
