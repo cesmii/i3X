@@ -56,11 +56,19 @@ async function handleRun(req, res) {
   }
 
   // Only accept the fields we expect — never let a client set arbitrary config.
+  const writableIds = Array.isArray(config.writableElementIds)
+    ? [...new Set(
+        config.writableElementIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter((id) => id.length > 0 && id.length <= 256)
+      )]
+    : [];
   const safeConfig = {
     endpoint: String(config.endpoint || ''),
     auth: config.auth && typeof config.auth === 'object' ? config.auth : { type: 'none' },
     headers: {},
     includeWrites: config.includeWrites !== false,
+    writableElementIds: writableIds.length ? writableIds : undefined,
     timeoutMs: Math.min(Math.max(parseInt(config.timeoutMs, 10) || 20000, 1000), 60000),
     // Accept self-signed certs (dev/test servers). Node's fetch has no
     // per-request switch, so the engine toggles NODE_TLS_REJECT_UNAUTHORIZED

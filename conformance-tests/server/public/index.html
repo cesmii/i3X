@@ -144,7 +144,18 @@
     </div>
     <div class="check" style="margin-top:6px">
       <span class="hint">Write tests are non-destructive: they write each object's <em>current value back to itself</em>.
-      Untick if you'd rather not write to this server at all (update features will then be reported as unverified).</span>
+      Untick if you'd rather not write to this server at all (update features will then be reported as unverified).
+      ⚠ Even writing an unchanged value can trigger side effects on industrial equipment (PLC setpoints, historian entries).
+      Only run write tests on systems you are authorized to write to.</span>
+    </div>
+
+    <div id="writableIdRow" style="margin-top:12px; display:none">
+      <label for="writableIds" style="margin-top:0;margin-bottom:4px">Writable element IDs
+        <span style="font-weight:normal;color:var(--muted)"> — optional, comma-separated</span></label>
+      <input type="text" id="writableIds" placeholder="e.g. pump-101, sensor-001" autocomplete="off">
+      <div style="margin-top:4px"><span class="hint">Only needed when RBAC on the server makes the first readable
+        object read-only. The suite will restrict write tests to the IDs listed here.
+        Leave blank to let the suite pick the first readable object (default).</span></div>
     </div>
 
     <div class="check" style="margin-top:10px">
@@ -321,6 +332,11 @@
       includeWrites: $('includeWrites').checked,
       insecure: $('insecure').checked
     };
+    const writableRaw = ($('writableIds').value || '').trim();
+    if (body.includeWrites && writableRaw) {
+      const ids = [...new Set(writableRaw.split(',').map((s) => s.trim()).filter((s) => s.length > 0 && s.length <= 256))];
+      if (ids.length) body.writableElementIds = ids;
+    }
 
     let results = [];
     try {
@@ -381,6 +397,11 @@
 
   $('runBtn').addEventListener('click', run);
   $('endpoint').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  $('includeWrites').addEventListener('change', () => {
+    $('writableIdRow').style.display = $('includeWrites').checked ? '' : 'none';
+  });
+  // Initialise visibility: writes are enabled by default, so show the row now.
+  $('writableIdRow').style.display = $('includeWrites').checked ? '' : 'none';
 })();
 </script>
 </body>
