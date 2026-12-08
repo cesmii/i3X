@@ -6,7 +6,8 @@
         "title": "I3X API Prototype",
         "description": "Industrial Information Interface eXchange API - RFC 001 Compliant",
         "version": "0.0.1",
-        "root_path": ""
+        "root_path": "",
+        "strict_data_source": true
     },
     "_comment_single_source_examples": [
         "Single data source configuration examples:",

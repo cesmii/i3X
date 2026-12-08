@@ -58,9 +58,15 @@ async def lifespan(app: FastAPI):
             )
     except Exception as e:
         print(f"Failed to initialize data source(s): {e}")
-        # Strict mode: stop instead of quietly serving mock data, so a misconfigured server cannot
-        # pass a conformance run (or answer clients) with simulated values.
-        if app_config.get("strict_data_source") or os.environ.get("I3X_STRICT_DATA_SOURCE") == "1":
+        # Strict mode (default): stop instead of quietly serving mock data, so a misconfigured server
+        # cannot pass a conformance run (or answer clients) with simulated values. Opt out with
+        # "strict_data_source": false under "app", or I3X_STRICT_DATA_SOURCE=0 (env wins).
+        strict_env = os.environ.get("I3X_STRICT_DATA_SOURCE")
+        if strict_env is not None:
+            strict = strict_env != "0"
+        else:
+            strict = app_config.get("strict_data_source", True) is not False
+        if strict:
             raise
         print("Falling back to MOCK data source as fallback")
         data_source = DataSourceFactory.create_data_source(
